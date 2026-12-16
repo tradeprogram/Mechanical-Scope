@@ -1,0 +1,1 @@
+claude-scientific-writer 2.22.0 (skills/scientific-critical-thinking)
