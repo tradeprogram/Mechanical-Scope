@@ -117,6 +117,50 @@ for e in EVS:
     if e.get("type") in ("sent", "say", "think", "note") and re.search(r"[\u4e00-\u9fff]", str(e.get("text", ""))):
         print("경고: 한자가 섞임(한국어로 고쳐 다시 기록):", e.get("id", e.get("type")), str(e.get("text"))[:60])
 
+# 기록 전 원문 대조(2026-12-16, 할루시네이션 방지): 원문 구절(quote)이 든 chunk가 들어오면 기록하기 전에 scope_check.py check --dry를 돌려
+# 원문에 없는 구절은 기록하지 않고, 원문에서 가장 가까운 문장을 알려 준다. 조사원이 미리 대조를 건너뛰어도 여기서 막힌다.
+# 원문을 못 받은 구절(None)은 그대로 기록하고 본 check가 다시 판정한다. 대조가 실패(시간 초과 등)하면 막지 않고 경고만 한다.
+# 끄기: 환경 변수 SCOPE_NO_PRECHECK=1(scope_check.py가 대조 결과를 쓸 때 사용).
+REFUSED = []
+if os.environ.get("SCOPE_NO_PRECHECK") != "1" and any(e.get("type") == "chunk" and str(e.get("quote") or "").strip() for e in EVS):
+    os.makedirs(os.path.join(RUN, "_tmp"), exist_ok=True)
+    PF = os.path.join(RUN, "_tmp", "_precheck_%d_%d.jsonl" % (os.getpid(), int(time.time() * 1000)))
+    open(PF, "w", encoding="utf-8").write("\n".join(json.dumps(e, ensure_ascii=False) for e in EVS))
+    import subprocess
+    t0 = time.time(); rs = {}
+    try:
+        subprocess.run([sys.executable, "-X", "utf8", os.path.join(os.path.dirname(os.path.abspath(__file__)), "scope_check.py"), RUN, "check", "--dry", PF],
+                       capture_output=True, timeout=240, env=dict(os.environ, SCOPE_NO_PRECHECK="1"))
+        rs = json.load(open(PF + ".result.json", encoding="utf-8"))
+    except Exception as x:
+        print("경고: 기록 전 원문 대조를 못 돌림(%s) — 구절은 기록하고 본 check에서 판정" % type(x).__name__)
+    for p_ in (PF, PF + ".result.json"):
+        try:
+            os.remove(p_)
+        except OSError:
+            pass
+    keep_ = []
+    for e in EVS:
+        r_ = rs.get(e.get("id")) if e.get("type") == "chunk" and str(e.get("quote") or "").strip() else None
+        if r_ and r_.get("ok") is False:
+            REFUSED.append((e, r_))
+        else:
+            if r_ and r_.get("ok") in (True, "approx"):
+                e["quote_ok"] = r_["ok"]
+            keep_.append(e)
+    EVS = keep_
+    nq = sum(1 for v in rs.values())
+    if rs:
+        print("기록 전 원문 대조: 구절 %d개 중 원문에 없음 %d개(기록 안 함), %.0f초" % (nq, len(REFUSED), time.time() - t0))
+    for e, r_ in REFUSED:
+        print("  - %s 기록 안 함(원문에 없음): %s" % (e.get("id"), str(e.get("quote"))[:120]))
+        if r_.get("nummiss"):
+            print("      원문에 그대로 없는 숫자: %s" % ", ".join(r_["nummiss"]))
+        print("      원문에서 가장 가까운 문장(겹침 %.2f): %s" % (r_.get("score") or 0, r_.get("near") if (r_.get("score") or 0) >= 0.3 else "(비슷한 문장 없음 — 이 구절은 빼거나 원문을 다시 열어 그대로 옮길 것)"))
+    if REFUSED:   # 집계용(시험 묶음이 셈): 막은 구절 수와 id
+        EVS.append({"type": "metric", "name": "precheck_refused", "value": len(REFUSED), "note": ", ".join(str(e.get("id")) for e, r_ in REFUSED)})
+        print("  같은 내용이면 quote를 그 문장으로 통째로 바꿔(줄이거나 바꿔 쓰지 않음) 같은 id로 다시 기록하고, 비슷한 문장이 없으면 그 구절을 버린다.")
+
 # 여러 서브에이전트가 동시에 쓰므로 잠금 파일로 한 번에 하나씩
 LOCK = os.path.join(RUN, ".events.lock"); fd = None
 for i in range(400):
@@ -142,3 +186,5 @@ finally:
         except OSError:
             pass
 print("기록 %d건 → %s" % (len(EVS), EV))
+if REFUSED:
+    sys.exit(3)   # 원문에 없는 구절이 있었음(나머지는 기록됨)

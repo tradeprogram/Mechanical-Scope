@@ -452,7 +452,7 @@ function md(src){const L=String(src||"").replace(/\r/g,"").split("\n"); let h=""
   fp();fl();ft(); return h}
 const sChunks=se=>se.from?[...new Set(se.from.flatMap(i=>(S.sents.get(i)||{}).chunks||[]))]:(se.chunks||[]);   // 종합 문장(kind=synth)은 근거 문장들의 구절
 // 원문 대조를 통과한(true/approx) 구절이 하나도 없는 문장은 답에서 뺌(2026-12-14, 할루시네이션 방지). check를 돌린 조사에만 적용
-const sBlocked=se=>{if(!se||![...S.chunks.values()].some(c=>c.quote_ok!==undefined))return false; if(se.from)return se.from.every(i=>sBlocked(S.sents.get(i))); return !(se.chunks||[]).some(c=>{const ch=S.chunks.get(c);return ch&&(ch.quote_ok===true||ch.quote_ok==="approx")})};
+const sBlocked=se=>{if(!se)return false; if(se.from&&((S.verdicts.get(se.id)||{}).label==="partial"))return true;   /* 종합 문장은 근거 문장을 묶기만 하므로 재판정 뒤에도 부분 지지면 뺌(2026-12-16) */ if(![...S.chunks.values()].some(c=>c.quote_ok!==undefined))return false; if(se.from)return se.from.every(i=>sBlocked(S.sents.get(i))); return !(se.chunks||[]).some(c=>{const ch=S.chunks.get(c);return ch&&(ch.quote_ok===true||ch.quote_ok==="approx")})};
 function sHtml(id){const se=S&&S.sents.get(id); if(!se)return `<span class="miss">(문장 ${esc(id)} 없음)</span>`; const v=S.verdicts.get(id); if(v&&v.label==="unsupported")return ""; if(sBlocked(se))return "";   // 불지지 문장은 답에서 뺌
   const nums=[...new Set(sChunks(se).map(c=>{const ch=S.chunks.get(c);return ch&&S.num.get(ch.ref)}).filter(Boolean))].sort((a,b)=>a-b);
   return `<span class="s ${se.from?"synth ":""}${v?esc(v.label):""} ${sel&&sel.k==="s"&&sel.id===id?"sel":""}" data-sid="${esc(id)}">${esc(se.text)}${nums.map(n=>`<span class="cite">${n}</span>`).join("")}</span>`}
@@ -566,7 +566,7 @@ function renderThread(){
       h+=`<div class="answer"><p>${body}</p></div>`}
     else if(b.k==="verify"){const vd=[...S.verdicts.values()]; const a=vd.filter(v=>v.label==="support").length, p=vd.filter(v=>v.label==="partial").length, u=vd.filter(v=>v.label==="unsupported").length;
       const cq=[...S.chunks.values()].filter(c=>c.quote_ok!==undefined), cok=cq.filter(c=>c.quote_ok===true||c.quote_ok==="approx").length; const nb=[...S.sents.entries()].filter(([i,x])=>(S.verdicts.get(i)||{}).label!=="unsupported"&&sBlocked(x)).length;
-      h+=`<div class="lbl" data-panel="verify"><span>근거 검증 완료</span><span class="lm">문장 ${vd.length} · 지지 ${a}${p?` · 부분 ${p}`:""}${u?` · 불지지 ${u}`:""}${cq.length?` · 구절 원문 대조 ${cok}/${cq.length}`:""}${nb?` · 원문 미확인으로 뺀 문장 ${nb}`:""}</span>${SVG.chevR}</div>`}
+      h+=`<div class="lbl" data-panel="verify"><span>근거 검증 완료</span><span class="lm">문장 ${vd.length} · 지지 ${a}${p?` · 부분 ${p}`:""}${u?` · 불지지 ${u}`:""}${cq.length?` · 구절 원문 대조 ${cok}/${cq.length}`:""}${nb?` · 답에서 뺀 문장 ${nb}`:""}</span>${SVG.chevR}</div>`}
     else if(b.k==="out"){const o=S.outputs.find(x=>x.name===b.name)||{name:b.name}; let n=1; for(let k=i+1;k<S.blocks.length&&S.blocks[k].k==="out";k++)n++;
       h+=`${prevK==="out"?"":`<div class="lbl2">생성 완료<span class="lm">${SVG.list} ${n}개의 결과물</span></div>`}<div class="ocard"><span class="oi">${OUT_IC[o.kind]||SVG.doc}</span><span class="on" title="${esc(o.name)}">${esc(o.name)}</span><button class="btn sm" data-doc="${esc(o.name)}">열기</button></div>`}
     else if(b.k==="acts"){const rep=S.outputs.find(o=>o.kind==="report"), mm=S.outputs.find(o=>o.kind==="mindmap"); 

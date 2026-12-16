@@ -216,7 +216,7 @@ if MODE == "check":
                 doi_res["확인 못함(%s)" % code] += 1
     # 구절 대조. 1차에서 원문에 없거나 원문을 못 받은 구절은 2차로 그 문헌의 공개 전문(PDF)을 받아 다시 대조(2026-12-14: 조사원은 전문을 읽었는데 스크립트는 초록만 받아 '원문에 없음'으로 오판)
     UA2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    res_of = {}; refull = []
+    res_of = {}; refull = []; nummiss = {}   # nummiss: 구절의 숫자 중 원문에 그대로 없는 것(2026-12-16)
     for mpass in (1, 2):
         if mpass == 2:
             need_full = sorted({c.get("ref") for c in chunks.values() if res_of.get(c["id"]) in (False, None) and refs.get(c.get("ref"), {}).get("read") != "metadata"
@@ -294,16 +294,30 @@ if MODE == "check":
                 src = srctext[r["id"]]; w = qn.split()
                 if r["id"] not in srcns:
                     srcns[r["id"]] = src.replace(" ", "")
-                if qn and qn in src:
+                # 숫자는 그대로 있어야 한다(2026-12-16): 띄어쓰기를 지운 대조에서는 12.3과 1.23이 같은 "123"이 되고, 낱말 묶음 60% 대조는 숫자 하나가 틀려도 통과했다.
+                # 구절의 숫자(소수점·천 단위 쉼표는 쉼표·마침표 어느 쪽이든 같게)가 원문에 앞뒤 경계까지 그대로 있어야 띄어쓰기 무시 일치·거의 일치를 인정한다.
+                miss = []
+                for nt in re.findall(r"\d+(?:[.,]\d+)*", str(c.get("quote") or "")):
+                    # 기호를 지우기 전 원문에서 찾는다: 소수점·쉼표는 서로 바꿔 써도 같은 값(0,763 ↔ 0.763), 앞뒤로 다른 숫자가 이어지면 다른 값(0.805 ≠ 08.05 ≠ 날짜 08-05)
+                    alts = [nt]
+                    if nt.isdigit() and len(nt) >= 4 and not nt.startswith("0"):
+                        alts.append(format(int(nt), ","))   # 1346 ↔ 1,346
+                    if not any(re.search(r"(?<!\d)(?<!\d[.,])" + re.sub(r"[.,]", r"[.,]\\s?", a_) + r"(?!\d)(?![.,]\d)", srcraw.get(r["id"], "")) for a_ in alts):
+                        miss.append(nt)
+                if qn and qn in src and not miss:
                     res = True
-                elif len(qn) >= 15 and qn.replace(" ", "") in srcns[r["id"]]:
+                elif len(qn) >= 15 and qn.replace(" ", "") in srcns[r["id"]] and not miss:
                     res = True   # 띄어쓰기·기호만 다름(예: 아래 첨자 'P daily' ↔ 'Pdaily', PDF 줄바꿈)
                 elif len(w) >= 4:
                     grams = [" ".join(w[i:i + 4]) for i in range(len(w) - 3)]
                     hit = sum(g in src for g in grams) / len(grams)
-                    res = "approx" if hit >= 0.6 else False
+                    res = "approx" if hit >= 0.6 and not miss else False
                 else:
                     res = False
+                if miss and res is False:
+                    nummiss[c["id"]] = miss
+                else:
+                    nummiss.pop(c["id"], None)
             else:
                 res = None
             res_of[c["id"]] = res
@@ -334,11 +348,17 @@ if MODE == "check":
                     best, bs = sn, sc_
         sugg.append((cid, bs, best))
     if DRY:
+        # 결과는 <임시 파일>.result.json — scope_log.py가 기록 직전에 이 결과를 읽어 원문에 없는 구절을 막는다(2026-12-16, 기록 단계 강제)
+        sd = dict((cid, (bs, best)) for cid, bs, best in sugg)
+        json.dump(dict((i, {"ok": chunks.get(i, {}).get("quote_ok"), "nummiss": nummiss.get(i, []), "near": sd.get(i, (0, ""))[1][:400], "score": round(sd.get(i, (0, ""))[0], 2)}) for i in dry_ids),
+                  open(DRY + ".result.json", "w", encoding="utf-8"), ensure_ascii=False)
         dq = collections.Counter(str(chunks.get(i, {}).get("quote_ok")) for i in dry_ids)
         print("미리 대조(기록 안 함) — 구절 %d개: 그대로 %d · 거의 같음 %d · 원문에 없음 %d · 원문 못 받음 %d · 제목만 본 문헌 %d"
               % (len(dry_ids), dq["True"], dq["approx"], dq["False"], dq["None"], dq["metadata"]))
         for cid, bs, best in sugg:
             print("  - %s 원문에 없음: %s" % (cid, str(chunks[cid].get("quote"))[:120]))
+            if nummiss.get(cid):
+                print("      원문에 그대로 없는 숫자: %s" % ", ".join(nummiss[cid]))
             print("      원문에서 가장 가까운 문장(겹침 %.2f): %s" % (bs, best[:300] if bs >= 0.3 else "(비슷한 문장 없음 — 이 구절은 빼거나 원문을 다시 열어 그대로 옮길 것)"))
         nf = [i for i in sorted(dry_ids) if chunks.get(i, {}).get("quote_ok") is None]
         if nf:
@@ -346,7 +366,8 @@ if MODE == "check":
         print("고친 뒤 이 명령을 다시 돌려 '원문에 없음 0'을 확인하고 기록(LOG - < 파일). 받은 원문은 _tmp\\src에 저장돼 본 check에서 다시 씀.")
         sys.exit(0)
     if out:
-        subprocess.run([sys.executable, "-X", "utf8", LOG, RUN, "-"], input="\n".join(json.dumps(x, ensure_ascii=False) for x in out).encode("utf-8"), check=False)
+        subprocess.run([sys.executable, "-X", "utf8", LOG, RUN, "-"], input="\n".join(json.dumps(x, ensure_ascii=False) for x in out).encode("utf-8"), check=False,
+                       env=dict(os.environ, SCOPE_NO_PRECHECK="1"))   # 대조 결과를 쓰는 기록은 기록 전 대조를 다시 돌리지 않음
     print("중복 묶음: %d건 → %s" % (len(dup_of), ", ".join("%s→%s" % kv for kv in dup_of.items()) or "없음"))
     print("DOI 확인: %s" % (dict(doi_res) or "새로 확인할 것 없음"))
     src_c = collections.Counter(x for v in srcfrom.values() for x in v)
@@ -355,6 +376,8 @@ if MODE == "check":
           % (qres["True"], qres["approx"], qres["False"], qres["metadata"], qres["None"]))
     if refull:
         print("1차 대조에 실패해 공개 전문을 받아 다시 대조한 문헌:", ", ".join(refull))
+    if nummiss:
+        print("숫자가 원문과 달라 '원문에 없음'으로 돌린 구절:", "; ".join("%s(%s)" % (k, ", ".join(v)) for k, v in sorted(nummiss.items())))
     if absnew:
         print("제목만 본 문헌의 초록을 받아 둠(구절은 이 파일에서 그대로 옮기고 그 문헌은 read=abstract로 다시 기록):", ", ".join("%s → _tmp\\src\\%s.abstract.txt" % (i, i) for i in absnew))
     if noabs:
@@ -381,6 +404,7 @@ if MODE == "lint":
     # 부분 지지 사유 집계(연도 환산, 구절에 없는 기관·지역 이름, 제목에서 온 정보)를 검증 에이전트에 넘기기 전에 걸러 내려는 것
     bad = []; nchk = 0
     UNIT_KO = r"(?:청|부|처|원|공단|공사|연구원|연구소|센터|위원회|시|군|구|도|섬|산|강|댐)"
+    SYN_STOP = set("해외 국내 운영 사례 연구 보고 함께 이후 이전 학술 논문 모델 체계 방법 결과 활용 분석 제시 있다 있으 이다 했다 한다 하며 되며 하는 되는 있는 같은 여러 모두 각각 주로 대부 일부 다양 서로 또한 그리 그러 따라 이를 이처 이와 위해 대해 통해 관련 기반 중심 공통 차이 비교 반면 한편 특히 다만 정리 종합 요약 경우 사용 이용 쓰는 쓴다 썼다 쓰고 쓰며 들이 에서 으로 까지 부터 보다 처럼 만큼 하고 하여 해서 했으 되어 된다 됐다 주는 준다 지역 자료 정보 기술 시스템 서비스 방식 수준 단계 과정 대상 측면".split())
     SYN = [{"auroc", "auc", "roc-auc", "auc-roc", "roc auc"}, {"auprc", "pr-auc", "auc-pr", "average precision"}]
     for sid, se in sents.items():
         if verdicts.get(sid, {}).get("label") == "unsupported":
@@ -424,6 +448,14 @@ if MODE == "lint":
                 w = m.group(0)
                 if len(w) >= 3 and w not in src and w.lower() not in meta and not re.search(r"(지역|연구|분석|예측|평가|조사|기관|정부|지자체|전국|국내|해외|모델|시스템|단계)", w):
                     miss.append(w)
+        if se.get("from"):   # 종합 문장(2026-12-16): 근거 문장·구절에 없는 국문 낱말(앞 두 글자 기준)을 잡는다 — 부분 지지 사유('강우 임계 기준' 같은 새 개념어)를 검증 전에 거름
+            src2 = re.sub(r"\s+", "", src)
+            for m in re.finditer(r"[가-힣]{2,}", txt):
+                w = re.sub(r"(에서는|에서|으로는|으로|까지|부터|에는|에도|과의|와의|이나|보다|처럼|은|는|이|가|을|를|의|에|와|과|로|도|만)$", "", m.group(0))
+                if len(w) < 2 or re.search(r"(다|고|며|지만|면서|던|는데|도록|게|서|면|어|여|해|했|됐|된|한|인|운|진|른|될|할|른|운|울|던|높은|낮은|같은|있는|없는|됐지|했지|되지|하지|추)$", w):
+                    continue   # 서술어·관형어 꼴은 넘김(명사만 대조)
+                if w[:2] not in src2 and w[:2] not in SYN_STOP and w not in meta:
+                    miss.append(w + "(새 낱말)")
         if miss:
             bad.append((sid, sorted(set(miss), key=miss.index), txt))
     nab = len([b for b in bad if b[1] != ["연결 구절 없음"] and all(x.endswith("(약어)") for x in b[1])])
@@ -522,7 +554,7 @@ if MODE == "render":
             rid = chunks.get(x, {}).get("ref")
             if rid and rid not in num:
                 num[rid] = len(num) + 1
-    body = tpl; blocked = []
+    body = tpl; blocked = []; synp = []
     for i in dict.fromkeys(ids):
         s = sents.get(i)
         if not s:
@@ -533,6 +565,8 @@ if MODE == "render":
             ck = [y for k in s.get("from", []) for y in sents.get(k, {}).get("chunks", []) or []] if s.get("from") else (s.get("chunks", []) or [])
             if not any(chunks.get(k, {}).get("quote_ok") in (True, "approx") for k in ck):
                 blocked.append(i); body = body.replace("{%s}" % i, ""); continue
+        if s.get("from") and verdicts.get(i, {}).get("label") == "partial":   # 종합 문장은 근거 문장을 묶기만 하므로 재판정 뒤에도 부분 지지면 뺌(2026-12-16), 근거 문장은 그대로 남음
+            synp.append(i); body = body.replace("{%s}" % i, ""); continue
         cl = [y for k in s.get("from", []) for y in sents.get(k, {}).get("chunks", []) or []] if s.get("from") else (s.get("chunks", []) or [])
         ns = sorted({num[chunks[x]["ref"]] for x in cl if x in chunks and chunks[x].get("ref") in num})
         body = body.replace("{%s}" % i, s.get("text", "").strip() + (" [%s]" % ", ".join(map(str, ns)) if ns else ""))
@@ -548,6 +582,8 @@ if MODE == "render":
     os.makedirs(os.path.dirname(outp), exist_ok=True)
     if blocked:
         body = body.rstrip() + "\n\n> 원문 대조를 통과한 근거 구절이 없어 뺀 문장 %d개." % len(blocked)
+    if synp:
+        body = body.rstrip() + "\n\n> 근거 문장에 없는 내용이 섞여 뺀 종합 문장 %d개(근거 문장은 본문에 그대로 있음)." % len(synp)
     open(outp, "w", encoding="utf-8").write(body.rstrip() + "\n" + "\n".join(refl) + "\n")
     print("저장: %s | 문장 자리 %d · 참고문헌 %d" % (outp, len(set(ids)), len(num)))
     if miss:
@@ -556,6 +592,8 @@ if MODE == "render":
         print("뺀 불지지 문장:", ", ".join(unsup))
     if blocked:
         print("뺀 문장(원문 대조를 통과한 구절 없음):", ", ".join(blocked))
+    if synp:
+        print("뺀 종합 문장(최종 판정 부분 지지):", ", ".join(synp))
     if free:
         print("경고: {sN} 없이 쓴 긴 서술 줄 %d개(사실 주장이면 sent로 기록해 검증받을 것):" % len(free))
         for l in free[:8]:
