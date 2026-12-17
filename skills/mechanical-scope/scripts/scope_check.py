@@ -20,6 +20,8 @@ mechanical-scope 점검·렌더 스크립트(2026-12-13) — 처리기(모델)�
   python -X utf8 scope_check.py RUN render 틀.md 결과.md
       답 틀의 {s1} 자리를 검증된 문장 + 인용 번호 [n]으로 바꾸고 끝에 참고문헌을 붙여 결과.md로 저장(문서로 저장·다른 프로그램에서 읽는 용).
       불지지(unsupported) 문장은 빼고, 틀에 없는 id·{sN} 없이 쓴 긴 서술 줄은 경고한다.
+  python -X utf8 scope_check.py RUN merge _tmp\verdict_v1.jsonl _tmp\verdict_v2.jsonl [--re]
+      두 검증 합치기(2026-12-17): 검증 에이전트 2개의 판정 파일을 문장마다 엄한 쪽(support < partial < unsupported)으로 합쳐 verdict로 기록, 일치율 출력. --re는 재판정(note 앞에 "재판정:").
   python -X utf8 scope_check.py RUN gaps [시작 연도]
       빠뜨린 핵심 논문 후보: 채택 논문(DOI) 여럿이 함께 참고한 논문과 채택 논문을 여럿 인용한 논문(OpenAlex 인용망), 이미 찾은 것은 뺌, 초록은 _tmp\src\gap_W….abstract.txt.
   python -X utf8 scope_check.py RUN kr "영문 검색어" "한글 검색어" [시작 연도]
@@ -65,6 +67,62 @@ for e in ev:
         sents.setdefault(e["id"], {}).update(e)
     elif t == "verdict" and e.get("sent"):
         verdicts[e["sent"]] = e
+if MODE in ("lint", "render"):
+    # 답 틀 점검(2026-12-17): ① {stats} 자리를 기록에서 계산한 검증 집계로 채움(모델이 손으로 쓴 집계 줄이 시험 9건 중 3건 틀림)
+    # ② 틀에 손으로 쓴 숫자 줄 경고 ③ "찾지 못했다" 줄마다 그 근거가 될 검색 기록(step)을 찾아 붙임
+    TPLP = sys.argv[3] if MODE == "render" else (sys.argv[3] if len(sys.argv) > 3 else os.path.join("_tmp", "answer.md"))
+    TPLP = TPLP if os.path.isabs(TPLP) else os.path.join(RUN, TPLP)
+    TPL = open(TPLP, encoding="utf-8").read() if os.path.exists(TPLP) else ""
+    ckd = any("quote_ok" in c_ for c_ in chunks.values())
+    nout = 0
+    for i_, s_ in sents.items():
+        lab_ = verdicts.get(i_, {}).get("label")
+        ck_ = [y for k in s_.get("from", []) for y in sents.get(k, {}).get("chunks", []) or []] if s_.get("from") else (s_.get("chunks", []) or [])
+        if lab_ == "unsupported" or (s_.get("from") and lab_ == "partial") or (ckd and not any(chunks.get(k, {}).get("quote_ok") in (True, "approx") for k in ck_)):
+            nout += 1
+    vl_ = collections.Counter(verdicts.get(i_, {}).get("label") for i_ in sents)
+    nre = sum(1 for i_ in sents if str(verdicts.get(i_, {}).get("note", "")).startswith("재판정"))
+    ndis = sum(1 for i_ in sents if verdicts.get(i_, {}).get("agree") is False)
+    keep_ = [r_ for r_ in refs.values() if r_.get("decision") == "keep"]
+    rd_ = collections.Counter(r_.get("read") for r_ in keep_)
+    dk_ = [r_ for r_ in keep_ if r_.get("doi")]
+    nnv = len(sents) - vl_["support"] - vl_["partial"] - vl_["unsupported"]
+    STATS = "검증(기록에서 자동 집계): 문장 %d개 — 지지 %d · 부분 지지 %d · 불지지 %d%s%s%s. 답에서 뺀 문장 %d개." % (
+        len(sents), vl_["support"], vl_["partial"], vl_["unsupported"], " · 판정 없음 %d" % nnv if nnv else "",
+        "(재판정 %d개 포함)" % nre if nre else "", ", 두 검증이 갈린 %d개는 엄한 쪽 판정" % ndis if ndis else "", nout)
+    STATS += (" 근거 구절 %d개 중 원문 대조 통과 %d개." % (len(chunks), sum(1 for c_ in chunks.values() if c_.get("quote_ok") in (True, "approx")))) if ckd else " 근거 구절 %d개(원문 대조 안 함)." % len(chunks)
+    rpart = [nm + " %d" % rd_[k] for k, nm in (("full", "전문"), ("abstract", "초록"), ("page", "웹 페이지"), ("metadata", "제목만")) if rd_[k]]
+    roth = len(keep_) - rd_["full"] - rd_["abstract"] - rd_["page"] - rd_["metadata"]
+    STATS += " 채택 문헌 %d편(%s)" % (len(keep_), " · ".join(rpart + (["기타 %d" % roth] if roth else [])))
+    STATS += (", 그중 DOI %d건 중 실재 확인 %d건." % (len(dk_), sum(1 for r_ in dk_ if r_.get("doi_ok") is True))) if dk_ else "."
+    FREE = [l for l in TPL.splitlines() if l.strip() and not re.search(r"\{s[\w.-]+\}", l) and not re.match(r"\s*(#|\|?\s*:?-{2,})", l)]
+    HANDNUM = [l for l in FREE if re.search(r"\d+\s*(개|건|편|곳|명|%)|\d+\s*/\s*\d+|\d\.\d{3}", l)]
+    NFRE = r"(찾지 못|확보하지 못|확인하지 못|받지 못|얻지 못|발견하지 못|접속 거부|없었다)"
+    NFSTOP = set("국내 해외 논문 이번 검색 조사 원문 자료 확보 확인 찾지 못했 페이지 공식 학술 직접 다룬 수치 자체 전용 사업 문서 결과 대한 관련 실적 평가 아래 표에 뺐다 넣지 않았 the and for with".split())
+    DBS = [("KCI", r"kci"), ("KoreaScience", r"koreascience"), ("ScienceON", r"scienceon"), ("DBpia", r"dbpia"), ("RISS", r"riss"), ("OpenAlex", r"openalex"), ("arXiv", r"arxiv"),
+           ("PubMed", r"pubmed"), ("Semantic Scholar", r"semantic ?scholar"), ("Crossref", r"crossref"), ("Google Scholar", r"google ?scholar|scholar\.google")]
+    steps = [e for e in ev if e.get("type") == "step"]
+    NF = []
+    for l in FREE:
+        if not re.search(NFRE, l):
+            continue
+        tk = set()
+        for m in re.finditer(r"[가-힣]{2,}|[A-Za-z][A-Za-z0-9-]{2,}", l):
+            w = m.group(0); w = w[:2] if re.match("[가-힣]", w) else w.lower()
+            if w not in NFSTOP:
+                tk.add(w)
+        dbs = [nm for nm, p in DBS if re.search(p, l.lower())]
+        hit = []
+        for ix, st in enumerate(steps):
+            q = (str(st.get("source", "")) + " " + str(st.get("query", ""))).lower()
+            kq = {m.group(0)[:2] for m in re.finditer(r"[가-힣]{2,}", q)}
+            sh = sum(1 for w in tk if (w in kq if re.match("[가-힣]", w) else w in q))
+            dm = any(re.search(p, q) for nm, p in DBS if nm in dbs)
+            if sh >= 2 or dm:
+                hit.append((-(sh + (2 if dm else 0)), ix))
+        hit = [steps[ix] for _, ix in sorted(hit)]   # 겹치는 낱말이 많은 검색부터(뷰어와 같은 순서)
+        nos = [nm for nm, p in DBS if nm in dbs and not any(re.search(p, (str(st.get("source", "")) + " " + str(st.get("query", ""))).lower()) for st in steps)]
+        NF.append((re.sub(r"^\s*[-*]\s*", "", l.strip()), hit, nos))
 
 if MODE == "check":
     out = []; warn = []
@@ -399,6 +457,71 @@ if MODE == "check":
         print("경고:", w_)
     sys.exit(0)
 
+if MODE == "merge":
+    # 두 검증(2026-12-17): 검증 에이전트 2개가 따로 쓴 판정 파일(JSONL: sent·label·note)을 합쳐 엄한 쪽 판정을 기록
+    # 같은 문장을 다시 판정시킨 시험의 일치율이 0.93–0.97이라(판정의 3–7%가 돌릴 때마다 바뀜) 한 번 판정으로는 부분 지지가 지지로 통과할 수 있음
+    fs_ = [a_ for a_ in sys.argv[3:] if not a_.startswith("--")]
+    RE_ = "--re" in sys.argv
+    SEV = {"support": 0, "partial": 1, "unsupported": 2}
+    vs_ = []
+    for f_ in fs_:
+        p_ = f_ if os.path.isabs(f_) else os.path.join(RUN, f_)
+        d_ = {}
+        if not os.path.exists(p_):
+            print("판정 파일 없음:", f_)
+        else:
+            for line in open(p_, encoding="utf-8"):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e_ = json.loads(line)
+                except Exception:
+                    print("읽지 못한 줄(%s): %s" % (f_, line[:80])); continue
+                sid = e_.get("sent") or e_.get("id")
+                if sid and e_.get("label") in SEV:
+                    d_[sid] = e_
+                else:
+                    print("형식 밖 판정(%s): %s" % (f_, line[:80]))
+        vs_.append(d_)
+    if len(vs_) < 2:
+        print("판정 파일을 두 개 주세요: merge _tmp\\verdict_v1.jsonl _tmp\\verdict_v2.jsonl [--re]"); sys.exit(2)
+    out_ = []; dis = []; one = []; unk = []
+    for sid in dict.fromkeys(k for d_ in vs_ for k in d_):
+        if sid not in sents:
+            unk.append(sid); continue
+        got = [d_.get(sid) for d_ in vs_]
+        hv = [g for g in got if g]
+        fin = hv[0]
+        for g in hv[1:]:
+            if SEV[g["label"]] > SEV[fin["label"]]:
+                fin = g
+        labs = [g["label"] if g else "-" for g in got]
+        both = len(hv) == len(vs_)
+        agree = both and len(set(g["label"] for g in hv)) == 1
+        note = str(fin.get("note", "") or "")
+        if both and not agree:
+            dis.append((sid, labs)); note = "엄한 쪽 채택(%s): %s" % ("/".join(labs), note)
+        if not both:
+            one.append(sid)
+        out_.append({"type": "verdict", "sent": sid, "label": fin["label"], "note": ("재판정: " if RE_ else "") + note, "agree": agree if both else None, "votes": labs})
+    nb = sum(1 for x in out_ if x["agree"] is not None); na = sum(1 for x in out_ if x["agree"] is True)
+    out_.append({"type": "metric", "name": "verify_rejudge_agree" if RE_ else "verify_agree", "value": na, "note": "%d/%d" % (na, nb)})
+    subprocess.run([sys.executable, "-X", "utf8", LOG, RUN, "-"], input="\n".join(json.dumps(x, ensure_ascii=False) for x in out_).encode("utf-8"), check=False,
+                   env=dict(os.environ, SCOPE_NO_PRECHECK="1"))
+    lab_ = collections.Counter(x["label"] for x in out_ if x["type"] == "verdict")
+    print("%s판정 %d개 기록(엄한 쪽): 지지 %d · 부분 지지 %d · 불지지 %d | 두 검증 일치 %d/%d%s" % ("재" if RE_ else "", len(out_) - 1, lab_["support"], lab_["partial"], lab_["unsupported"], na, nb, (" (%.3f)" % (na / nb)) if nb else ""))
+    if dis:
+        print("  갈린 문장:", ", ".join("%s(%s)" % (i_, "/".join(l_)) for i_, l_ in dis))
+    if one:
+        print("  한쪽만 판정한 문장(그 판정을 씀):", ", ".join(one))
+    if unk:
+        print("  기록에 없는 문장 id(건너뜀):", ", ".join(unk))
+    miss_ = [] if RE_ else [i_ for i_ in sents if i_ not in {x.get("sent") for x in out_} and i_ not in verdicts]
+    if miss_:
+        print("  판정이 없는 문장:", ", ".join(miss_), "— 검증 에이전트에 다시 맡길 것")
+    sys.exit(0)
+
 if MODE == "lint":
     # 검증 전 기계 점검(2026-12-14): 문장에만 있고 연결 구절(종합 문장은 근거 문장+그 구절)에는 없는 숫자·연도·영문 이름·작은따옴표 인용·국문 기관/지명을 잡는다
     # 부분 지지 사유 집계(연도 환산, 구절에 없는 기관·지역 이름, 제목에서 온 정보)를 검증 에이전트에 넘기기 전에 걸러 내려는 것
@@ -464,6 +587,16 @@ if MODE == "lint":
         print("  - %s: %s | %s" % (sid, ", ".join(miss), txt[:90]))
     if bad:
         print("고칠 것: 구절에 있는 표현으로 바꾸거나 빼고 같은 id로 다시 기록. 출처 이름·게시 연도가 필요하면 '○○ 보도(2025)는'처럼 출처 표시로만, 여러 문장을 잇는 판단은 종합 문장(kind=synth)으로.")
+    if TPL:
+        print("답 틀(%s): {stats} %s · 손으로 쓴 숫자 줄 %d개 · 찾지 못했다는 줄 %d개" % (os.path.basename(TPLP), "있음" if "{stats}" in TPL else "없음", len(HANDNUM), len(NF)))
+        if "{stats}" not in TPL:
+            print("  - 검증 집계 줄은 손으로 쓰지 말고 {stats} 한 자리로 둔다(화면·render가 기록에서 계산해 채움)")
+        for l in HANDNUM:
+            print("  - 손으로 쓴 숫자(집계면 {stats}로, 사실이면 sent로):", l.strip()[:100])
+        for l, hit, nos in NF:
+            print("  - 찾지 못함: %s → 맞는 검색 기록 %d건%s" % (l[:70], len(hit), ("; 기록에 없는 검색처: " + ", ".join(nos)) if nos else ""))
+        if any(not h or n for l, h, n in NF):
+            print("  고칠 것: 검색 기록이 없는 '찾지 못했다'는 그 검색을 실제로 하고 step으로 기록하거나, 줄에서 그 검색처·주장을 뺀다.")
     sys.exit(0)
 
 if MODE == "full":
@@ -545,7 +678,7 @@ if MODE == "full":
 if MODE == "render":
     if len(sys.argv) < 5:
         print(__doc__); sys.exit(2)
-    tpl = open(os.path.join(RUN, sys.argv[3]) if not os.path.isabs(sys.argv[3]) else sys.argv[3], encoding="utf-8").read()
+    tpl = TPL.replace("{stats}", STATS)
     outp = os.path.join(RUN, sys.argv[4]) if not os.path.isabs(sys.argv[4]) else sys.argv[4]
     ids = re.findall(r"\{(s[\w.-]+)\}", tpl)
     num = collections.OrderedDict(); miss = []; unsup = []
@@ -571,7 +704,7 @@ if MODE == "render":
         ns = sorted({num[chunks[x]["ref"]] for x in cl if x in chunks and chunks[x].get("ref") in num})
         body = body.replace("{%s}" % i, s.get("text", "").strip() + (" [%s]" % ", ".join(map(str, ns)) if ns else ""))
     body = re.sub(r"(?m)^[ \t]*[-*][ \t]*\n", "", body)   # 문장이 빠져 빈 목록 줄은 지움
-    free = [l for l in tpl.splitlines() if len(l.strip()) > 40 and not re.search(r"\{s[\w.-]+\}", l)
+    free = [l for l in TPL.splitlines() if len(l.strip()) > 40 and not re.search(r"\{s[\w.-]+\}", l)
             and not re.match(r"\s*(#|\|?\s*:?-{2,})", l) and not re.search(r"https?://", l)]
     refl = ["", "## 참고문헌", ""]
     for rid, n in num.items():
@@ -584,7 +717,14 @@ if MODE == "render":
         body = body.rstrip() + "\n\n> 원문 대조를 통과한 근거 구절이 없어 뺀 문장 %d개." % len(blocked)
     if synp:
         body = body.rstrip() + "\n\n> 근거 문장에 없는 내용이 섞여 뺀 종합 문장 %d개(근거 문장은 본문에 그대로 있음)." % len(synp)
-    open(outp, "w", encoding="utf-8").write(body.rstrip() + "\n" + "\n".join(refl) + "\n")
+    nfl = []
+    if NF:   # 찾지 못한 자료마다 실제로 한 검색(출처·검색어·결과 수)을 붙임(2026-12-17)
+        nfl = ["", "## 찾지 못한 자료의 검색 기록", ""]
+        for l, hit, nos in NF:
+            nfl.append("- %s" % (l[:80] + ("…" if len(l) > 80 else "")))
+            nfl.append("  - 검색 %d건%s%s" % (len(hit), (": " + "; ".join("%s «%s»(결과 %s)" % (st.get("source", ""), str(st.get("query", ""))[:50], st.get("hits", "?")) for st in hit[:4]) + (" 외 %d건" % (len(hit) - 4) if len(hit) > 4 else "")) if hit else " — 맞는 검색 기록 없음",
+                                          ("; 기록에 없는 검색처: " + ", ".join(nos)) if nos else ""))
+    open(outp, "w", encoding="utf-8").write(body.rstrip() + "\n" + "\n".join(nfl) + ("\n" if nfl else "") + "\n".join(refl) + "\n")
     print("저장: %s | 문장 자리 %d · 참고문헌 %d" % (outp, len(set(ids)), len(num)))
     if miss:
         print("경고: 기록에 없는 문장 id:", ", ".join(miss))
@@ -594,6 +734,14 @@ if MODE == "render":
         print("뺀 문장(원문 대조를 통과한 구절 없음):", ", ".join(blocked))
     if synp:
         print("뺀 종합 문장(최종 판정 부분 지지):", ", ".join(synp))
+    if "{stats}" not in TPL:
+        print("경고: 답 틀에 {stats} 자리가 없음(검증 집계는 손으로 쓰지 말고 {stats}로)")
+    if HANDNUM:
+        print("경고: 답 틀에 손으로 쓴 숫자 줄 %d개(집계면 {stats}로, 사실이면 sent로):" % len(HANDNUM))
+        for l in HANDNUM[:5]:
+            print("  -", l.strip()[:90])
+    if any(not h or n for l, h, n in NF):
+        print("경고: 검색 기록이 맞지 않는 '찾지 못했다' 줄:", "; ".join(l[:50] for l, h, n in NF if not h or n))
     if free:
         print("경고: {sN} 없이 쓴 긴 서술 줄 %d개(사실 주장이면 sent로 기록해 검증받을 것):" % len(free))
         for l in free[:8]:

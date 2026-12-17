@@ -311,6 +311,7 @@
   .reply{font-size:15px;line-height:1.8;margin:8px 2px 14px}
   .reply h2,.reply h3,.reply h4{font-size:15.5px;margin:16px 0 6px}
   .reply p{margin:0 0 10px}.reply ul,.reply ol{margin:0 0 10px;padding-left:22px}
+  .reply .nfq{font-size:11.5px;color:var(--ink3);background:var(--soft);border-radius:4px;padding:1px 6px;margin-left:6px;white-space:nowrap;cursor:help}.reply .nfq.bad{color:#B3261E}
   .reply code{background:var(--soft);border-radius:4px;padding:0 4px;font-size:13px}
   .reply a{color:var(--link);text-decoration:none}.reply a:hover{text-decoration:underline}
   .reply table{border-collapse:collapse;margin:6px 0 12px;font-size:13.5px;display:block;overflow-x:auto}
@@ -440,16 +441,33 @@ const busy=()=>S&&(S.hasJob?S.job==="running":(S.stage&&S.stage!=="done"));
 async function ask(text,extra){ text=String(text||"").trim(); if(!text)return; if(busy()){toast("아직 이전 요청을 처리하고 있어요");return}
   const j=await post("ask",Object.assign({run:RUN||null,text},extra||{})); if(!j)return; if(j.run&&j.run!==RUN)switchRun(j.run); else{lastLen=-1;tick()} toast("보냈어요")}
 function md(src){const L=String(src||"").replace(/\r/g,"").split("\n"); let h="",list=null,tbl=null,para=[];
-  const inl=t=>esc(t).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank">$1</a>').replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g,'$1<a href="$2" target="_blank">$2</a>').replace(/\{(s[\w.-]+)\}/g,(m,id)=>sHtml(id));
+  const inl=t=>esc(t).replace(/\{stats\}/g,()=>esc(statsTxt())).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank">$1</a>').replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g,'$1<a href="$2" target="_blank">$2</a>').replace(/\{(s[\w.-]+)\}/g,(m,id)=>sHtml(id))+(S&&!/\{s[\w.-]+\}/.test(t)&&NFRE.test(t)?nfTag(t):"");
   const fp=()=>{if(para.length){h+=`<p>${para.map(inl).join("<br>")}</p>`;para=[]}}; const fl=()=>{if(list){h+=`<${list.t}>${list.i.map(x=>`<li>${inl(x)}</li>`).join("")}</${list.t}>`;list=null}};
   const ft=()=>{if(tbl){const rows=tbl.filter(r=>!/^\s*\|?\s*:?-{2,}/.test(r)).map(r=>r.replace(/^\s*\||\|\s*$/g,"").split("|").map(c=>c.trim())); h+="<table>"+rows.map((r,i)=>"<tr>"+r.map(c=>i?`<td>${inl(c)}</td>`:`<th>${inl(c)}</th>`).join("")+"</tr>").join("")+"</table>";tbl=null}};
   for(const l of L){ let m;
     if(/^\s*\|.*\|\s*$/.test(l)){fp();fl();(tbl=tbl||[]).push(l);continue} ft();
-    if((m=l.match(/^(#{1,4})\s+(.*)/))){fp();fl();h+=`<h4>${inl(m[2])}</h4>`;continue}
+    if((m=l.match(/^(#{1,4})\s+(.*)/))){fp();fl();h+=`<h4>${inl(m[2]).replace(/<span class="nfq[^"]*"[^>]*>[^<]*<\/span>$/,"")}</h4>`;continue}   // 제목 줄에는 검색 기록 표를 붙이지 않음
     if((m=l.match(/^\s*[-*•]\s+(.*)/))){fp(); if(!list||list.t!=="ul"){fl();list={t:"ul",i:[]}} list.i.push(m[1]);continue}
     if((m=l.match(/^\s*\d+[.)]\s+(.*)/))){fp(); if(!list||list.t!=="ol"){fl();list={t:"ol",i:[]}} list.i.push(m[1]);continue}
     if(!l.trim()){fp();fl();continue} fl(); para.push(l)}
   fp();fl();ft(); return h}
+// 답 틀 {stats}(2026-12-17): 검증 집계를 기록에서 계산해 채움 — 모델이 손으로 쓴 집계 줄이 시험 9건 중 3건 틀림(scope_check.py render와 같은 식)
+function statsTxt(){ if(!S)return""; const ss=[...S.sents.entries()], lab=i=>(S.verdicts.get(i)||{}).label, cnt=l=>ss.filter(([i])=>lab(i)===l).length;
+  const a=cnt("support"),p=cnt("partial"),u=cnt("unsupported"),nn=ss.length-a-p-u, nre=ss.filter(([i])=>String((S.verdicts.get(i)||{}).note||"").startsWith("재판정")).length, nd=ss.filter(([i])=>(S.verdicts.get(i)||{}).agree===false).length;
+  const nout=ss.filter(([i,se])=>lab(i)==="unsupported"||sBlocked(se)).length, cs=[...S.chunks.values()], ckd=cs.some(c=>c.quote_ok!==undefined), cok=cs.filter(c=>c.quote_ok===true||c.quote_ok==="approx").length;
+  const kp=[...S.refs.values()].filter(r=>r.decision==="keep"), rc=k=>kp.filter(r=>r.read===k).length, RK=[["full","전문"],["abstract","초록"],["page","웹 페이지"],["metadata","제목만"]];
+  const parts=RK.filter(([k])=>rc(k)).map(([k,n])=>`${n} ${rc(k)}`), oth=kp.length-RK.reduce((x,[k])=>x+rc(k),0); if(oth)parts.push(`기타 ${oth}`); const dk=kp.filter(r=>r.doi);
+  return `검증(기록에서 자동 집계): 문장 ${ss.length}개 — 지지 ${a} · 부분 지지 ${p} · 불지지 ${u}${nn?` · 판정 없음 ${nn}`:""}${nre?`(재판정 ${nre}개 포함)`:""}${nd?`, 두 검증이 갈린 ${nd}개는 엄한 쪽 판정`:""}. 답에서 뺀 문장 ${nout}개.`
+    +(ckd?` 근거 구절 ${cs.length}개 중 원문 대조 통과 ${cok}개.`:` 근거 구절 ${cs.length}개(원문 대조 안 함).`)+` 채택 문헌 ${kp.length}편(${parts.join(" · ")})`+(dk.length?`, 그중 DOI ${dk.length}건 중 실재 확인 ${dk.filter(r=>r.doi_ok===true).length}건.`:".")}
+// "찾지 못했다" 줄(2026-12-17): 그 줄과 낱말이 겹치거나 줄이 밝힌 검색처의 검색 기록(step)을 찾아 붙임(scope_check.py와 같은 규칙)
+const NFRE=/(찾지 못|확보하지 못|확인하지 못|받지 못|얻지 못|발견하지 못|접속 거부|없었다)/, NFSTOP=new Set("국내 해외 논문 이번 검색 조사 원문 자료 확보 확인 찾지 못했 페이지 공식 학술 직접 다룬 수치 자체 전용 사업 문서 결과 대한 관련 실적 평가 아래 표에 뺐다 넣지 않았 the and for with".split(" "));
+const DBS=[["KCI",/kci/],["KoreaScience",/koreascience/],["ScienceON",/scienceon/],["DBpia",/dbpia/],["RISS",/riss/],["OpenAlex",/openalex/],["arXiv",/arxiv/],["PubMed",/pubmed/],["Semantic Scholar",/semantic ?scholar/],["Crossref",/crossref/],["Google Scholar",/google ?scholar|scholar\.google/]];
+function nfInfo(t){const tk=new Set([...String(t).matchAll(/[가-힣]{2,}|[A-Za-z][A-Za-z0-9-]{2,}/g)].map(m=>/^[가-힣]/.test(m[0])?m[0].slice(0,2):m[0].toLowerCase()).filter(w=>!NFSTOP.has(w)));
+  const dbs=DBS.filter(([n,p])=>p.test(String(t).toLowerCase())), sq=st=>(String(st.source||"")+" "+String(st.query||"")).toLowerCase(), st_=(S&&S.steps)||[];
+  const hit=st_.map((st,i)=>{const q=sq(st), kq=new Set([...q.matchAll(/[가-힣]{2,}/g)].map(m=>m[0].slice(0,2))); const sh=[...tk].filter(w=>/^[가-힣]/.test(w)?kq.has(w):q.includes(w)).length, dm=dbs.some(([n,p])=>p.test(q)); return {st,i,s:sh+(dm?2:0),ok:sh>=2||dm}}).filter(x=>x.ok).sort((a,b)=>b.s-a.s||a.i-b.i).map(x=>x.st);
+  return {hit,nos:dbs.filter(([n,p])=>!st_.some(st=>p.test(sq(st)))).map(([n])=>n)}}
+function nfTag(t){const {hit,nos}=nfInfo(t); const tip=hit.length?hit.slice(0,8).map(st=>`${st.source||""} «${st.query||""}» 결과 ${st.hits??"?"}`).join("\n")+(hit.length>8?`\n외 ${hit.length-8}건`:""):"맞는 검색 기록 없음";
+  return `<span class="nfq ${!hit.length||nos.length?"bad":""}" title="${esc(tip)}">검색 기록 ${hit.length}건${nos.length?` · 기록 없는 검색처 ${esc(nos.join(", "))}`:""}</span>`}
 const sChunks=se=>se.from?[...new Set(se.from.flatMap(i=>(S.sents.get(i)||{}).chunks||[]))]:(se.chunks||[]);   // 종합 문장(kind=synth)은 근거 문장들의 구절
 // 원문 대조를 통과한(true/approx) 구절이 하나도 없는 문장은 답에서 뺌(2026-12-14, 할루시네이션 방지). check를 돌린 조사에만 적용
 const sBlocked=se=>{if(!se)return false; if(se.from&&((S.verdicts.get(se.id)||{}).label==="partial"))return true;   /* 종합 문장은 근거 문장을 묶기만 하므로 재판정 뒤에도 부분 지지면 뺌(2026-12-16) */ if(![...S.chunks.values()].some(c=>c.quote_ok!==undefined))return false; if(se.from)return se.from.every(i=>sBlocked(S.sents.get(i))); return !(se.chunks||[]).some(c=>{const ch=S.chunks.get(c);return ch&&(ch.quote_ok===true||ch.quote_ok==="approx")})};
@@ -566,7 +584,7 @@ function renderThread(){
       h+=`<div class="answer"><p>${body}</p></div>`}
     else if(b.k==="verify"){const vd=[...S.verdicts.values()]; const a=vd.filter(v=>v.label==="support").length, p=vd.filter(v=>v.label==="partial").length, u=vd.filter(v=>v.label==="unsupported").length;
       const cq=[...S.chunks.values()].filter(c=>c.quote_ok!==undefined), cok=cq.filter(c=>c.quote_ok===true||c.quote_ok==="approx").length; const nb=[...S.sents.entries()].filter(([i,x])=>(S.verdicts.get(i)||{}).label!=="unsupported"&&sBlocked(x)).length;
-      h+=`<div class="lbl" data-panel="verify"><span>근거 검증 완료</span><span class="lm">문장 ${vd.length} · 지지 ${a}${p?` · 부분 ${p}`:""}${u?` · 불지지 ${u}`:""}${cq.length?` · 구절 원문 대조 ${cok}/${cq.length}`:""}${nb?` · 답에서 뺀 문장 ${nb}`:""}</span>${SVG.chevR}</div>`}
+      h+=`<div class="lbl" data-panel="verify"><span>근거 검증 완료</span><span class="lm">문장 ${vd.length} · 지지 ${a}${p?` · 부분 ${p}`:""}${u?` · 불지지 ${u}`:""}${cq.length?` · 구절 원문 대조 ${cok}/${cq.length}`:""}${nb?` · 답에서 뺀 문장 ${nb}`:""}${vd.some(v=>v.agree!==undefined&&v.agree!==null)?` · 두 검증 일치 ${vd.filter(v=>v.agree===true).length}/${vd.filter(v=>v.agree===true||v.agree===false).length}`:""}</span>${SVG.chevR}</div>`}
     else if(b.k==="out"){const o=S.outputs.find(x=>x.name===b.name)||{name:b.name}; let n=1; for(let k=i+1;k<S.blocks.length&&S.blocks[k].k==="out";k++)n++;
       h+=`${prevK==="out"?"":`<div class="lbl2">생성 완료<span class="lm">${SVG.list} ${n}개의 결과물</span></div>`}<div class="ocard"><span class="oi">${OUT_IC[o.kind]||SVG.doc}</span><span class="on" title="${esc(o.name)}">${esc(o.name)}</span><button class="btn sm" data-doc="${esc(o.name)}">열기</button></div>`}
     else if(b.k==="acts"){const rep=S.outputs.find(o=>o.kind==="report"), mm=S.outputs.find(o=>o.kind==="mindmap"); 
